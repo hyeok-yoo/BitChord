@@ -1,0 +1,11 @@
+<resources>
+    <string name="custom_pause_listening_history">Pause listening history</string>
+    <string name="custom_pause_listening_history_subtitle">Do not record plays to YouTube Music, local listening experience, or search history</string>
+    <string name="custom_hide_replay">Hide listening experience</string>
+    <string name="custom_hide_replay_subtitle">Hide Replay cards from Library and stop local stats from influencing Home picks</string>
+    <string name="custom_clear_listening_stats">Clear listening experience</string>
+    <string name="custom_clear_listening_stats_subtitle">Delete local Replay stats saved for the active account</string>
+    <string name="custom_clear_listening_stats_title">Clear listening experience?</string>
+    <string name="custom_clear_listening_stats_warning">This removes all local listening experience data recorded for the active account on this device. Your YouTube Music history is not affected.</string>
+    <string name="custom_clear_listening_stats_done">Local listening experience cleared</string>
+</resources>

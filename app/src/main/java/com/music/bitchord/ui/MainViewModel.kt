@@ -1837,6 +1837,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** This app's own Replay chart for the month — Top Picks' second opinion, and all it has signed out. */
     private suspend fun localTaste(): TopPicks.LocalTaste {
+        if (AppSettings.hideReplay.value) return TopPicks.LocalTaste()
         val month = runCatching { ListeningStats.summary(ReplayPeriod.THIS_MONTH) }.getOrNull()
             ?: return TopPicks.LocalTaste()
         return TopPicks.LocalTaste(
@@ -3427,6 +3428,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
             // Every resolver verdict and personalised page belongs to the
             // identity that was active before validation succeeded.
+            ListeningStats.setScope(listenerKey())
             StreamResolver.onSessionChanged()
             if (wasSignedIn) clearListenerState()
             reloadForAccount()
@@ -3469,6 +3471,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Innertube.selectChannel(profile.pageId, profile.dataSyncId, profile.authUser)
         _selectedChannelKey.value = profile.profileId
         _selectedChannelName.value = profile.name
+        ListeningStats.setScope(listenerKey())
         StreamResolver.onSessionChanged()
         clearListenerState(restoreCached = true)
         reloadForAccount()
@@ -3603,6 +3606,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _googleAccounts.value = emptyList()
         _activeAccountId.value = null
         _activeProfileId.value = null
+        ListeningStats.setScope(null)
         _library.value = UiState.Loading
         // Ratings and playlists belong to the account that just left; keeping
         // them would show the next signed-in user someone else's hearts.

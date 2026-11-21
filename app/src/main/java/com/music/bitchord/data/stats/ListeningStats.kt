@@ -6,6 +6,9 @@ import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,6 +16,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -55,7 +59,18 @@ import java.util.Locale
  */
 object ListeningStats {
 
+    private lateinit var baseDirectory: File
+
+    @Volatile
     private lateinit var directory: File
+
+    @Volatile
+    private var currentScopeKey: String = GUEST_SCOPE
+
+    private val _revision = MutableStateFlow(0L)
+
+    /** Incremented when the active account scope changes, is cleared, or is imported. */
+    val revision: StateFlow<Long> = _revision.asStateFlow()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -106,8 +121,10 @@ object ListeningStats {
         val summary: ReplaySummary,
     )
 
-    fun init(context: Context) {
-        directory = File(context.filesDir, DIRECTORY)
+    fun init(context: Context, listenerKey: String? = null) {
+        baseDirectory = File(context.filesDir, DIRECTORY)
+        currentScopeKey = scopeKeyFor(listenerKey)
+        directory = File(baseDirectory, "$SCOPES_DIR/$currentScopeKey")
         // Opening a month means reading and parsing it, and the first thing to
         // ask for one is the playback sampler — on the main thread, a few
         // seconds into the first track. Done here instead, it has happened long
@@ -115,7 +132,64 @@ object ListeningStats {
         writer.launch { synchronized(lock) { bucketFor(YearMonth.now()) } }
     }
 
-    private val ready: Boolean get() = this::directory.isInitialized
+    /**
+     * Switches the active local listening bucket folder to match the signed-in
+     * account/profile (or guest when signed out).
+     */
+    fun setScope(listenerKey: String?) {
+        if (!ready) return
+        val nextKey = scopeKeyFor(listenerKey)
+        var pendingWrite: Triple<File, String, StoredBucket>? = null
+        synchronized(lock) {
+            if (nextKey == currentScopeKey) return
+            if (dirty) {
+                open?.let { bucket ->
+                    dirty = false
+                    pendingWrite = Triple(directory, bucket.key, bucket.snapshot())
+                }
+            }
+            currentScopeKey = nextKey
+            directory = File(baseDirectory, "$SCOPES_DIR/$nextKey")
+            open = null
+            dirty = false
+            cached = null
+            version++
+        }
+        pendingWrite?.let { (targetDir, key, snapshot) ->
+            writer.launch { write(targetDir, key, snapshot) }
+        }
+        _revision.value++
+    }
+
+    /** Removes all local listening stats recorded for the active account scope. */
+    suspend fun clearCurrentScope() = withContext(Dispatchers.IO) {
+        if (!ready) return@withContext
+        val targetDir = synchronized(lock) {
+            open = null
+            dirty = false
+            cached = null
+            version++
+            directory
+        }
+        writeLock.withLock {
+            runCatching {
+                targetDir.listFiles()?.forEach { it.delete() }
+            }.onFailure { Log.w(TAG, "Could not clear listening scope", it) }
+        }
+        _revision.value++
+    }
+
+    private fun scopeKeyFor(listenerKey: String?): String {
+        val raw = listenerKey?.trim().orEmpty()
+        if (raw.isEmpty()) return GUEST_SCOPE
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
+        return "acct_$hash"
+    }
+
+    private val ready: Boolean get() = this::directory.isInitialized && this::baseDirectory.isInitialized
 
     // ── Writing ─────────────────────────────────────────────────────────────
 
@@ -244,22 +318,22 @@ object ListeningStats {
      * than re-serialising a month every time a track ticks over.
      */
     fun flush() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) } }
+        pending()?.let { (targetDir, key, snapshot) -> writer.launch { write(targetDir, key, snapshot) } }
     }
 
     /** As [flush], for a caller that is about to read back what it wrote. */
     private suspend fun flushAndAwait() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) }.join() }
+        pending()?.let { (targetDir, key, snapshot) -> writer.launch { write(targetDir, key, snapshot) }.join() }
     }
 
     /** The open month as bytes-to-be, or null when nothing has changed. */
-    private fun pending(): Pair<String, StoredBucket>? {
+    private fun pending(): Triple<File, String, StoredBucket>? {
         if (!ready) return null
         return synchronized(lock) {
             if (!dirty) return null
             val bucket = open ?: return null
             dirty = false
-            bucket.key to bucket.snapshot()
+            Triple(directory, bucket.key, bucket.snapshot())
         }
     }
 
@@ -275,11 +349,11 @@ object ListeningStats {
      * Written aside and renamed, so a kill mid-write leaves the previous
      * month rather than a truncated one.
      */
-    private suspend fun write(key: String, snapshot: StoredBucket) = writeLock.withLock {
+    private suspend fun write(targetDir: File, key: String, snapshot: StoredBucket) = writeLock.withLock {
         runCatching {
-            directory.mkdirs()
-            val file = File(directory, "$key.json")
-            val temporary = File(directory, "$key.json.tmp")
+            targetDir.mkdirs()
+            val file = File(targetDir, "$key.json")
+            val temporary = File(targetDir, "$key.json.tmp")
             temporary.writeText(json.encodeToString(StoredBucket.serializer(), snapshot))
             if (!temporary.renameTo(file)) {
                 // renameTo will not replace on some filesystems; the delete is
@@ -296,9 +370,10 @@ object ListeningStats {
         open?.takeIf { it.key == key }?.let { return it }
         // The month rolled over mid-session. Whatever the last one still held
         // has to reach disk before it is dropped on the floor.
+        val currentDir = directory
         open?.let { previous ->
             val stale = previous.snapshot()
-            writer.launch { write(previous.key, stale) }
+            writer.launch { write(currentDir, previous.key, stale) }
         }
         val loaded = read(key) ?: StoredBucket(month = key)
         return OpenBucket.of(key, loaded).also {
@@ -459,6 +534,7 @@ object ListeningStats {
                 }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
             }
         }
+        _revision.value++
     }
 
     // ── Shapes ──────────────────────────────────────────────────────────────
@@ -820,6 +896,8 @@ object ListeningStats {
 
     private const val TAG = "BitChordListening"
     private const val DIRECTORY = "listening"
+    private const val SCOPES_DIR = "scopes"
+    private const val GUEST_SCOPE = "guest"
 
     /** How far down the artist chart a page opening will send lookups for. */
     private const val ARTISTS_TO_RESOLVE = 15

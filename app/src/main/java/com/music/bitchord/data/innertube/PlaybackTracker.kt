@@ -111,6 +111,7 @@ object PlaybackTracker {
      * a pause/resume does not register a second play.
      */
     fun onPlaying(videoId: String) {
+        if (AppSettings.pauseListeningHistory.value) return
         if (!VIDEO_ID.matches(videoId)) return
         if (Innertube.cookie == null) return
         // A downloaded track plays perfectly well with the radio off — the
@@ -148,7 +149,17 @@ object PlaybackTracker {
      * watched time is flushed before it is dropped, so a track skipped at the
      * two-minute mark is reported as two minutes rather than lost.
      */
+    /** Drops any active session without flushing watchtime (used when pausing history). */
+    fun cancelSession() {
+        session = null
+        opening = null
+    }
+
     fun onTrackChanged(positionSeconds: Long) {
+        if (AppSettings.pauseListeningHistory.value) {
+            session = null
+            return
+        }
         val closing = session ?: return
         session = null
         scope.launch(TrackLog.about(closing.videoId)) {
@@ -165,6 +176,7 @@ object PlaybackTracker {
      * [REPORT_INTERVAL_SECONDS] of new audio.
      */
     fun onProgress(videoId: String, positionSeconds: Long) {
+        if (AppSettings.pauseListeningHistory.value) return
         val current = session ?: return
         if (current.videoId != videoId) return
         if (!current.atrSent && positionSeconds >= current.tracking.atrAfterSeconds) {
@@ -198,6 +210,10 @@ object PlaybackTracker {
      * is a teardown that is about to cancel everything in sight.
      */
     fun onPlaybackFinished(positionSeconds: Long) {
+        if (AppSettings.pauseListeningHistory.value) {
+            session = null
+            return
+        }
         val closing = session ?: return
         session = null
         scope.launch(TrackLog.about(closing.videoId)) {

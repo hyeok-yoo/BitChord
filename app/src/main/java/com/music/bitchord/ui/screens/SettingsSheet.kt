@@ -171,6 +171,7 @@ import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.data.settings.AppFont
 import com.music.bitchord.data.settings.PlayerTheme
 import com.music.bitchord.data.stats.Backup
+import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.ui.player.fullBleedArtworkAvailable
 import kotlinx.coroutines.launch
@@ -328,6 +329,8 @@ fun SettingsScreen(
     val listenBrainzToken by AppSettings.listenBrainzToken.collectAsStateWithLifecycle()
 
     val replayGenres by AppSettings.replayGenres.collectAsStateWithLifecycle()
+    val pauseListeningHistory by AppSettings.pauseListeningHistory.collectAsStateWithLifecycle()
+    val hideReplay by AppSettings.hideReplay.collectAsStateWithLifecycle()
 
     // Read here so the row can say "In a party · ABC123" rather than making
     // somebody open the screen to find out whether they are still in one.
@@ -344,6 +347,7 @@ fun SettingsScreen(
     var exportStatus by remember { mutableStateOf<String?>(null) }
     var importStatus by remember { mutableStateOf<String?>(null) }
     var confirmImport by remember { mutableStateOf(false) }
+    var confirmClearListeningStats by remember { mutableStateOf(false) }
     var confirmClearSongCache by remember { mutableStateOf(false) }
     var showPerformanceWarning by remember { mutableStateOf(false) }
     var showPerformanceConfirmation by remember { mutableStateOf(false) }
@@ -1519,6 +1523,45 @@ fun SettingsScreen(
                     onClick = onOpenReplay,
                 )
             }
+            val pauseHistoryTitle = stringResource(R.string.custom_pause_listening_history)
+            row(pauseHistoryTitle, "privacy", "incognito", "history", "pause") {
+                SettingsRow(
+                    icon = Icons.Rounded.History,
+                    title = pauseHistoryTitle,
+                    subtitle = stringResource(R.string.custom_pause_listening_history_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = pauseListeningHistory,
+                            onCheckedChange = AppSettings::setPauseListeningHistory,
+                        )
+                    },
+                    onClick = { AppSettings.setPauseListeningHistory(!pauseListeningHistory) },
+                )
+            }
+            val hideReplayTitle = stringResource(R.string.custom_hide_replay)
+            row(hideReplayTitle, "replay", "experience", "hide", "privacy") {
+                SettingsRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = hideReplayTitle,
+                    subtitle = stringResource(R.string.custom_hide_replay_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = hideReplay,
+                            onCheckedChange = AppSettings::setHideReplay,
+                        )
+                    },
+                    onClick = { AppSettings.setHideReplay(!hideReplay) },
+                )
+            }
+            val clearListeningStatsTitle = stringResource(R.string.custom_clear_listening_stats)
+            row(clearListeningStatsTitle, "replay", "clear", "reset", "delete", "history") {
+                SettingsRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = clearListeningStatsTitle,
+                    subtitle = stringResource(R.string.custom_clear_listening_stats_subtitle),
+                    onClick = { confirmClearListeningStats = true },
+                )
+            }
             val workOutGenresTitle = stringResource(R.string.work_out_genres)
             row(workOutGenresTitle, "genre", "replay") {
                 SettingsRow(
@@ -1850,6 +1893,34 @@ fun SettingsScreen(
                 .padding(top = 24.dp, bottom = 8.dp),
         )
         }
+    }
+
+    if (confirmClearListeningStats) {
+        AlertDialog(
+            onDismissRequest = { confirmClearListeningStats = false },
+            title = { Text(stringResource(R.string.custom_clear_listening_stats_title)) },
+            text = { Text(stringResource(R.string.custom_clear_listening_stats_warning)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearListeningStats = false
+                    backupScope.launch {
+                        ListeningStats.clearCurrentScope()
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.custom_clear_listening_stats_done),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }) {
+                    Text(stringResource(R.string.clear))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearListeningStats = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     // Everything in the Cached songs folder goes with it, so say so first.

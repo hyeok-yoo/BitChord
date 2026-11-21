@@ -1,0 +1,11 @@
+<resources>
+    <string name="custom_pause_listening_history">기록 일시중지 (시크릿 모드)</string>
+    <string name="custom_pause_listening_history_subtitle">YouTube Music 재생 기록, 내 감상 경험, 검색 기록을 저장하지 않습니다</string>
+    <string name="custom_hide_replay">내 감상 경험 숨기기</string>
+    <string name="custom_hide_replay_subtitle">라이브러리의 리플레이 카드를 숨기고 로컬 기록을 홈 추천에 반영하지 않습니다</string>
+    <string name="custom_clear_listening_stats">내 감상 경험 기록 초기화</string>
+    <string name="custom_clear_listening_stats_subtitle">현재 계정에 쌓인 기기 내 감상 통계를 삭제합니다</string>
+    <string name="custom_clear_listening_stats_title">감상 기록을 초기화하시겠습니까?</string>
+    <string name="custom_clear_listening_stats_warning">현재 계정의 이 기기 내 감상 경험(리플레이) 데이터를 모두 삭제합니다. YouTube Music 서버 기록에는 영향을 주지 않습니다.</string>
+    <string name="custom_clear_listening_stats_done">내 감상 경험 기록을 초기화했습니다</string>
+</resources>
