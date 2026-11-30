@@ -14,12 +14,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * One OkHttp client for the whole app.
+ * One shared OkHttp transport for the whole app, with a WebDAV-authenticated
+ * wrapper for the configured WebDAV server. Both clients share the dispatcher,
+ * connection pool and DNS. Callers talking to third-party source endpoints use
+ * [transportClient], so a hostname match cannot attach the WebDAV credential.
  *
- * This matters: googlevideo binds a stream URL to the connection context of
+ * Sharing matters: googlevideo binds a stream URL to the connection context of
  * the `player` request that minted it. If Innertube and ExoPlayer used
  * separate HTTP stacks they could resolve to different addresses (v4 vs v6)
- * and the media fetch would come back 403. Sharing the client keeps DNS,
+ * and the media fetch would come back 403. Sharing the transport keeps DNS,
  * address family and connection pooling identical for both.
  *
  * That sharing has a cost the defaults don't budget for. Every request the
@@ -27,7 +30,7 @@ import java.util.concurrent.atomic.AtomicLong
  * `next`-endpoint fetches, [ChunkedDataSource][com.music.bitchord.playback.ChunkedDataSource]
  * and [AudioCache][com.music.bitchord.playback.AudioCache]'s multi-megabyte
  * chunk downloads, and every [StreamResolver] probe — funnels through this
- * one client, and OkHttp's stock [Dispatcher] allows only 5 requests in
+ * transport, and OkHttp's stock [Dispatcher] allows only 5 requests in
  * flight to a single host at a time. A track streaming while its successor
  * pre-caches is two or three of those requests already; a resolve running
  * alongside them queues behind whichever is occupying the rest — invisibly,
@@ -132,6 +135,7 @@ object Http {
 
     /** Frozen at process startup: API, Media3 playback and downloads share the route. */
     @Volatile private var startupRoute: AppProxyRoute = AppProxyRoute.DIRECT
+    @Volatile private var preparedBaseClient: OkHttpClient? = null
     @Volatile private var preparedClient: OkHttpClient? = null
     @Volatile private var startupProxyAuthorization: String? = null
 
@@ -140,7 +144,7 @@ object Http {
 
     @Synchronized
     fun configureAtStartup(route: AppProxyRoute, proxyAuthorization: String? = null) {
-        check(preparedClient == null) { "Proxy changes require restarting BitChord" }
+        check(preparedBaseClient == null && preparedClient == null) { "Proxy changes require restarting BitChord" }
         val validated = route.validated()
         require(validated.kind != AppProxyKind.WIREGUARD_LOCAL || !proxyAuthorization.isNullOrBlank()) {
             "An authenticated local WireGuard proxy requires a startup credential"
@@ -149,12 +153,11 @@ object Http {
         startupProxyAuthorization = proxyAuthorization
     }
 
-    val client: OkHttpClient
-        get() = preparedClient ?: synchronized(this) {
-            preparedClient ?: newClient().also { preparedClient = it }
-        }
+    private fun baseClient(): OkHttpClient = preparedBaseClient ?: synchronized(this) {
+        preparedBaseClient ?: newBaseClient().also { preparedBaseClient = it }
+    }
 
-    private fun newClient(): OkHttpClient = OkHttpClient.Builder()
+    private fun newBaseClient(): OkHttpClient = OkHttpClient.Builder()
         .apply {
             if (startupRoute.kind != AppProxyKind.DIRECT) proxy(startupRoute.javaProxy())
             // WireGuard's loopback listener requires per-process Basic auth.
@@ -178,7 +181,29 @@ object Http {
         .retryOnConnectionFailure(true)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-        .addInterceptor(webDavInterceptor)
         .apply { if (USAGE_LOGGING_ENABLED) addNetworkInterceptor(usageInterceptor) }
         .build()
+
+    /**
+     * Shared transport without ambient WebDAV credentials.
+     *
+     * Untrusted and third-party endpoints must use this client. A hostname that
+     * happens to match the configured WebDAV server must not receive its Basic
+     * credential just because another subsystem is making the request.
+     */
+    val transportClient: OkHttpClient
+        get() = baseClient()
+
+    /**
+     * The shared client plus the WebDAV credential for requests aimed at the
+     * configured server. WebDAV listings, its media fetches and WebDAV cover
+     * loads use this client; addon and module endpoints use [transportClient].
+     */
+    val client: OkHttpClient
+        get() = preparedClient ?: synchronized(this) {
+            preparedClient ?: baseClient().newBuilder()
+                .addInterceptor(webDavInterceptor)
+                .build()
+                .also { preparedClient = it }
+        }
 }

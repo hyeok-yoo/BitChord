@@ -75,11 +75,11 @@ jobs:
             else
               echo "Push rejected (likely upstream touched .github/workflows); falling back to local merge in build job."
               echo "local_merge_needed=true" >> "$GITHUB_OUTPUT"
-              EXISTING="$(gh issue list --state open --search "upstream-workflow-push-blocked" --json number --jq 'length')"
+              EXISTING="$(gh issue list --state open --search "upstream-workflow-push-blocked" --json number --jq 'length' 2>/dev/null || echo 1)"
               if [ "$EXISTING" = "0" ]; then
                 gh issue create \
                   --title "[Sync Notice] Upstream workflow change blocked auto-push ($UPSTREAM_SHORT)" \
-                  --body "Upstream \`kushagrasinghx/BitChord\` (\`$UPSTREAM_SHA\`) modified \`.github/workflows/\`, so \`GITHUB_TOKEN\` could not push the merge commit automatically. The APK build & release will still proceed from the merged tree. Run \`git fetch upstream main && git merge upstream/main && git push origin custom\` locally when convenient.\n\nTag: upstream-workflow-push-blocked"
+                  --body "Upstream \`kushagrasinghx/BitChord\` (\`$UPSTREAM_SHA\`) modified \`.github/workflows/\`, so \`GITHUB_TOKEN\` could not push the merge commit automatically. The APK build & release will still proceed from the merged tree. Run \`git fetch upstream main && git merge upstream/main && git push origin custom\` locally when convenient.\n\nTag: upstream-workflow-push-blocked" || true
               fi
             fi
             echo "should_build=true" >> "$GITHUB_OUTPUT"
@@ -88,11 +88,11 @@ jobs:
             git merge --abort || true
             echo "Merge conflict detected against upstream/main ($UPSTREAM_SHORT):"
             echo "$CONFLICTS"
-            EXISTING="$(gh issue list --state open --search "upstream-sync-conflict-$UPSTREAM_SHORT" --json number --jq 'length')"
+            EXISTING="$(gh issue list --state open --search "upstream-sync-conflict-$UPSTREAM_SHORT" --json number --jq 'length' 2>/dev/null || echo 1)"
             if [ "$EXISTING" = "0" ]; then
               gh issue create \
                 --title "[Sync Conflict] Failed to auto-merge upstream $UPSTREAM_SHORT" \
-                --body "$(printf 'Automatic merge of \`kushagrasinghx/BitChord@%s\` into \`custom\` failed due to conflicts.\n\n### Conflicting files\n\`\`\`\n%s\n\`\`\`\n\nResolve locally with:\n\`\`\`bash\ngit checkout custom\ngit fetch upstream main\ngit merge upstream/main\n# resolve conflicts\ngit push origin custom\n\`\`\`\n\nMarker: upstream-sync-conflict-%s' "$UPSTREAM_SHA" "$CONFLICTS" "$UPSTREAM_SHORT")"
+                --body "$(printf 'Automatic merge of \`kushagrasinghx/BitChord@%s\` into \`custom\` failed due to conflicts.\n\n### Conflicting files\n\`\`\`\n%s\n\`\`\`\n\nResolve locally with:\n\`\`\`bash\ngit checkout custom\ngit fetch upstream main\ngit merge upstream/main\n# resolve conflicts\ngit push origin custom\n\`\`\`\n\nMarker: upstream-sync-conflict-%s' "$UPSTREAM_SHA" "$CONFLICTS" "$UPSTREAM_SHORT")" || true
             fi
             exit 1
           fi
