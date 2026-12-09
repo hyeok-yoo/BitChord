@@ -1,138 +1,118 @@
 name: Custom Sync & Release APK
 
+# Builds this fork's patches on top of each upstream release and publishes the
+# signed APKs here. The logic lives in custom/ci/*.sh so it can be run and
+# tested outside Actions; custom/README.md explains the design.
+
 on:
   schedule:
-    # Twice daily (03:00 / 15:00 UTC = 12:00 / 00:00 KST)
-    - cron: '0 3,15 * * *'
+    # Twice daily, off the hour: GitHub delays the top-of-hour slots the most.
+    - cron: '23 3,15 * * *'
   push:
     branches: [custom]
   workflow_dispatch:
     inputs:
-      force_build:
-        description: 'Build and publish APK even if upstream has no new commits'
+      upstream_ref:
+        description: 'Upstream tag, branch or SHA to build. Empty = latest upstream release.'
+        type: string
+        default: ''
+      force:
+        description: 'Build even if this combination has already been released'
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: custom-sync-release
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  issues: write
+  contents: write   # releases
+  issues: write     # build-failure issues
+  actions: write    # keeps the schedule from being disabled, see "Keep the schedule alive"
+
+env:
+  # Every gh call names this fork explicitly. Left to guess, gh prefers a remote
+  # called "upstream" and tries to publish there.
+  GH_REPO: ${{ github.repository }}
+  GH_TOKEN: ${{ github.token }}
+  UPSTREAM_REPO: kushagrasinghx/BitChord
 
 jobs:
-  sync:
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      should_build: ${{ steps.sync_step.outputs.should_build }}
-      local_merge_needed: ${{ steps.sync_step.outputs.local_merge_needed }}
-      upstream_sha: ${{ steps.sync_step.outputs.upstream_sha }}
+      build: ${{ steps.plan.outputs.build }}
+      upstream_ref: ${{ steps.plan.outputs.upstream_ref }}
+      upstream_sha: ${{ steps.plan.outputs.upstream_sha }}
+      custom_sha: ${{ steps.plan.outputs.custom_sha }}
+      key: ${{ steps.plan.outputs.key }}
     steps:
       - name: Checkout custom branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: custom
-          fetch-depth: 0
 
-      - name: Sync with upstream kushagrasinghx/BitChord
-        id: sync_step
+      # GitHub switches a schedule off after 60 days without a commit, and this
+      # workflow never pushes one. Re-enabling it resets that clock.
+      - name: Keep the schedule alive
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        run: gh api -X PUT "repos/$GH_REPO/actions/workflows/custom-sync-release.yml/enable"
+
+      - name: Decide what to build
+        id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git remote add upstream https://github.com/kushagrasinghx/BitChord.git
-          git fetch upstream main
-          UPSTREAM_SHA="$(git rev-parse upstream/main)"
-          UPSTREAM_SHORT="${UPSTREAM_SHA:0:8}"
-          echo "upstream_sha=$UPSTREAM_SHORT" >> "$GITHUB_OUTPUT"
-          echo "local_merge_needed=false" >> "$GITHUB_OUTPUT"
+          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: bash custom/ci/plan.sh
 
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "Push to custom branch detected; proceeding directly to build."
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
-            echo "Already up to date with upstream/main ($UPSTREAM_SHORT)."
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force_build }}" = "true" ]; then
-              echo "Force build requested."
-              echo "should_build=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_build=false" >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
-          fi
-
-          git config user.name "Hyeok Yoo"
-          git config user.email "62242817+hyeok-yoo@users.noreply.github.com"
-
-          if git merge --no-edit upstream/main; then
-            echo "Clean merge with upstream/main ($UPSTREAM_SHORT)."
-            if git push origin custom; then
-              echo "Pushed updated custom branch."
-            else
-              echo "Push rejected (likely upstream touched .github/workflows); falling back to local merge in build job."
-              echo "local_merge_needed=true" >> "$GITHUB_OUTPUT"
-              EXISTING="$(gh issue list --state open --search "upstream-workflow-push-blocked" --json number --jq 'length' 2>/dev/null || echo 1)"
-              if [ "$EXISTING" = "0" ]; then
-                gh issue create \
-                  --title "[Sync Notice] Upstream workflow change blocked auto-push ($UPSTREAM_SHORT)" \
-                  --body "Upstream \`kushagrasinghx/BitChord\` (\`$UPSTREAM_SHA\`) modified \`.github/workflows/\`, so \`GITHUB_TOKEN\` could not push the merge commit automatically. The APK build & release will still proceed from the merged tree. Run \`git fetch upstream main && git merge upstream/main && git push origin custom\` locally when convenient.\n\nTag: upstream-workflow-push-blocked" || true
-              fi
-            fi
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-          else
-            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
-            git merge --abort || true
-            echo "Merge conflict detected against upstream/main ($UPSTREAM_SHORT):"
-            echo "$CONFLICTS"
-            EXISTING="$(gh issue list --state open --search "upstream-sync-conflict-$UPSTREAM_SHORT" --json number --jq 'length' 2>/dev/null || echo 1)"
-            if [ "$EXISTING" = "0" ]; then
-              gh issue create \
-                --title "[Sync Conflict] Failed to auto-merge upstream $UPSTREAM_SHORT" \
-                --body "$(printf 'Automatic merge of \`kushagrasinghx/BitChord@%s\` into \`custom\` failed due to conflicts.\n\n### Conflicting files\n\`\`\`\n%s\n\`\`\`\n\nResolve locally with:\n\`\`\`bash\ngit checkout custom\ngit fetch upstream main\ngit merge upstream/main\n# resolve conflicts\ngit push origin custom\n\`\`\`\n\nMarker: upstream-sync-conflict-%s' "$UPSTREAM_SHA" "$CONFLICTS" "$UPSTREAM_SHORT")" || true
-            fi
-            exit 1
-          fi
-
-  build-and-release:
-    needs: sync
-    if: needs.sync.outputs.should_build == 'true'
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      UPSTREAM_REF: ${{ needs.plan.outputs.upstream_ref }}
+      UPSTREAM_SHA: ${{ needs.plan.outputs.upstream_sha }}
+      CUSTOM_SHA: ${{ needs.plan.outputs.custom_sha }}
+      BUILD_KEY: ${{ needs.plan.outputs.key }}
     steps:
+      # The exact commit plan.sh keyed the build on, with history for the merge.
       - name: Checkout custom branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
-          ref: custom
+          ref: ${{ needs.plan.outputs.custom_sha }}
           fetch-depth: 0
 
-      - name: Apply local upstream merge if push was blocked
-        if: needs.sync.outputs.local_merge_needed == 'true'
-        run: |
-          set -euo pipefail
-          git config user.name "Hyeok Yoo"
-          git config user.email "62242817+hyeok-yoo@users.noreply.github.com"
-          git remote add upstream https://github.com/kushagrasinghx/BitChord.git
-          git fetch upstream main
-          git merge --no-edit upstream/main
+      - name: Merge upstream into the working tree
+        run: bash custom/ci/merge-upstream.sh "$UPSTREAM_SHA" "$UPSTREAM_REF"
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      # Read from the merged tree, so a JDK bump upstream is followed here too.
+      - name: Read toolchain versions
+        id: tools
+        run: |
+          java="$(grep -m1 -oE "java-version: *['\"]?[0-9]+" .github/workflows/android.yml | grep -oE '[0-9]+$' || true)"
+          echo "java=${java:-17}" >> "$GITHUB_OUTPUT"
+          bash custom/ci/wireguard-native.sh pins
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: ${{ steps.tools.outputs.java }}
+          cache: gradle
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Restore stored WireGuard native libraries
+        id: wg
+        run: bash custom/ci/wireguard-native.sh restore
 
-      - name: Checkout pinned WireGuard userspace source
-        uses: actions/checkout@v4
+      - name: Checkout pinned WireGuard source
+        if: steps.wg.outputs.hit != 'true'
+        uses: actions/checkout@v7
         with:
-          repository: seo-rii/morphe-patches
-          ref: d03b7439f517eeed13d12edc1f922ee0e640cd13
+          repository: ${{ steps.tools.outputs.repo }}
+          ref: ${{ steps.tools.outputs.ref }}
           path: wireguard-source
           sparse-checkout: |
             native/wireguard
@@ -142,108 +122,54 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        if: steps.wg.outputs.hit != 'true'
+        uses: actions/setup-go@v7
         with:
-          go-version: '1.26.10'
+          go-version: ${{ steps.tools.outputs.go }}
           cache: false
 
-      - name: Install Android NDK r28c
-        run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
-
-      - name: Build embedded WireGuard native libraries (arm64-v8a, x86_64)
+      - name: Build WireGuard native libraries from source
+        if: steps.wg.outputs.hit != 'true'
         run: |
           set -euo pipefail
-          test "$(git -C wireguard-source rev-parse HEAD)" = d03b7439f517eeed13d12edc1f922ee0e640cd13
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          test -f "$ANDROID_NDK_HOME/source.properties"
-          bash wireguard-source/scripts/build-wireguard-android.sh arm64-v8a x86_64
-          for abi in arm64-v8a x86_64; do
-            mkdir -p "app/src/main/jniLibs/$abi"
-            cp "wireguard-source/native/wireguard/build/android/$abi/libmorphewireguard.so" "app/src/main/jniLibs/$abi/"
-            test -s "app/src/main/jniLibs/$abi/libmorphewireguard.so"
-          done
-          mkdir -p app/src/main/assets/wireguard/licenses
-          cp wireguard-source/LICENSE wireguard-source/NOTICE app/src/main/assets/wireguard/licenses/
-          cp -a wireguard-source/native/wireguard/licenses/. app/src/main/assets/wireguard/licenses/
+          . custom/ci/common.sh
+          stage wireguard
+          retry "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${{ steps.tools.outputs.ndk }}"
+          bash custom/ci/wireguard-native.sh build wireguard-source
+          bash custom/ci/wireguard-native.sh save || echo "::warning::Could not store the WireGuard build; the next run compiles it again."
 
-      - name: Configure release signing keystore
-        run: |
-          set -euo pipefail
-          printf '%s' "${{ secrets.CUSTOM_KEYSTORE_BASE64 }}" | base64 -d > bitchord-custom.jks
-          cat <<'EOF' > keystore.properties
-          storeFile=bitchord-custom.jks
-          storePassword=${{ secrets.CUSTOM_KEYSTORE_PASSWORD }}
-          keyAlias=${{ secrets.CUSTOM_KEY_ALIAS }}
-          keyPassword=${{ secrets.CUSTOM_KEY_PASSWORD }}
-          EOF
+      - name: Install WireGuard native libraries
+        run: bash custom/ci/wireguard-native.sh install
 
-      - name: Build signed Prod Release APK (com.music.bitchord)
-        run: bash ./gradlew --no-daemon :app:assembleProdRelease
+      - name: Build signed prod release APK
+        env:
+          CUSTOM_KEYSTORE_BASE64: ${{ secrets.CUSTOM_KEYSTORE_BASE64 }}
+          CUSTOM_KEYSTORE_PASSWORD: ${{ secrets.CUSTOM_KEYSTORE_PASSWORD }}
+          CUSTOM_KEY_ALIAS: ${{ secrets.CUSTOM_KEY_ALIAS }}
+          CUSTOM_KEY_PASSWORD: ${{ secrets.CUSTOM_KEY_PASSWORD }}
+        run: bash custom/ci/build.sh
 
-      - name: Verify WireGuard JNI & package release artifacts
+      - name: Verify and package APKs
         id: pkg
-        run: |
-          set -euo pipefail
-          VERSION_NAME="$(sed -n 's/.*extra\["bitchordVersionName"\] = "\([^"]*\)".*/\1/p' build.gradle.kts | head -n1)"
-          VERSION_NAME="${VERSION_NAME:-custom}"
-          SHORT_SHA="$(git rev-parse --short=8 HEAD)"
-          TAG="v${VERSION_NAME}-custom-${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
-
-          mkdir -p distribution
-          FOUND=0
-          for apk in app/build/outputs/apk/prod/release/*.apk; do
-            test -f "$apk" || continue
-            base="$(basename "$apk")"
-            case "$base" in
-              *armeabi-v7a*) continue ;;
-              *unsigned*) echo "Unsigned APK produced: $base" >&2; exit 1 ;;
-            esac
-            if ! unzip -Z1 "$apk" | grep -Eq 'lib/(arm64-v8a|x86_64)/libmorphewireguard[.]so'; then
-              echo "WireGuard native library missing from $apk" >&2
-              exit 1
-            fi
-            cp "$apk" "distribution/BitChord-${VERSION_NAME}-custom-${base#app-prod-}"
-            FOUND=$((FOUND + 1))
-          done
-          if [ "$FOUND" -eq 0 ]; then
-            echo "No signed release APKs found!" >&2
-            ls -la app/build/outputs/apk/prod/release/ || true
-            exit 1
-          fi
-          (cd distribution && sha256sum *.apk > SHA256SUMS.txt)
-          ls -lh distribution/
+        env:
+          CUSTOM_CERT_SHA256: ${{ vars.CUSTOM_CERT_SHA256 }}
+        run: bash custom/ci/package.sh distribution
 
       - name: Upload APK build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bitchord-custom-prod-release
           path: distribution/*
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub release
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.pkg.outputs.release_tag }}"
-          VER="${{ steps.pkg.outputs.version_name }}"
-          UPSTREAM="${{ needs.sync.outputs.upstream_sha }}"
-          NOTES=$(cat <<EOF
-          ## BitChord Custom Release (\`$TAG\`)
+          VERSION_NAME: ${{ steps.pkg.outputs.version_name }}
+          VERSION_CODE: ${{ steps.pkg.outputs.version_code }}
+          CERT_SHA256: ${{ steps.pkg.outputs.cert_sha256 }}
+        run: bash custom/ci/publish.sh distribution
 
-          - **Package ID**: \`com.music.bitchord\` (official package ID, permanently signed with custom release keystore)
-          - **Upstream**: \`kushagrasinghx/BitChord\` v${VER} (\`${UPSTREAM}\`)
-          - **Included patches**:
-            1. Embedded app-local WireGuard userspace proxy (\`arm64-v8a\`, \`x86_64\`)
-            2. Per-account & brand-channel isolated \`ListeningStats\` (내 감상 경험)
-            3. Incognito / Pause listening history toggle (blocks YouTube Music history, local Replay stats & search history)
-            4. Hide \`내 감상 경험\` (and stop local stats from influencing Home Top Picks) + Reset local Replay stats button
-          EOF
-          )
-          gh release create "$TAG" distribution/* \
-            --title "BitChord v${VER} Custom (#${GITHUB_RUN_NUMBER})" \
-            --notes "$NOTES"
+      - name: Report failure
+        if: failure()
+        run: bash custom/ci/report.sh

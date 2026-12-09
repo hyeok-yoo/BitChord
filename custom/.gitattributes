@@ -1,0 +1,3 @@
+# Run by bash on Linux runners and by Git Bash locally: CRLF breaks both.
+*.sh text eol=lf
+*.env text eol=lf
