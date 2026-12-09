@@ -72,8 +72,20 @@ for apk in "${APKS[@]}"; do
   VERSION_CODE="$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<< "$BADGING")"
   [ -n "$VERSION_NAME" ] || die "Could not read versionName from $base."
 
-  THIS_CERT="$(tool apksigner verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-  [ -n "$THIS_CERT" ] || die "$base is not signed, or its signature does not verify."
+  # apksigner's exit status is the verdict on the signature. The certificate
+  # digest is read from its report, whose wording differs between build-tools
+  # releases ("Signer #1 ...", "Signer (minSdkVersion=...) ..."), so a report
+  # this cannot read is shown and tolerated rather than treated as unsigned.
+  if ! SIGNED="$(tool apksigner verify --print-certs "$apk" 2>&1)"; then
+    log "$SIGNED"
+    die "$base is not signed, or its signature does not verify."
+  fi
+  THIS_CERT="$(sed -n 's/^.*certificate SHA-256 digest: *//p' <<< "$SIGNED" | sed -n '1p' | tr -d '[:space:]')"
+  if [ -z "$THIS_CERT" ]; then
+    log "::warning::$base verifies, but its certificate digest could not be read from:"
+    log "$SIGNED"
+    THIS_CERT=unknown
+  fi
   [ -z "$CERT" ] || [ "$CERT" = "$THIS_CERT" ] || die "APKs are signed with different certificates."
   CERT="$THIS_CERT"
 
