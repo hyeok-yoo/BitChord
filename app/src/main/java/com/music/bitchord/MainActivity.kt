@@ -372,8 +372,6 @@ import com.music.bitchord.ui.screens.MoodGenrePlaylistsScreen
 import com.music.bitchord.ui.screens.SearchScreen
 import com.music.bitchord.data.settings.SongSort
 import com.music.bitchord.ui.onboarding.OnboardingScreen
-import com.music.bitchord.proxy.rememberWireGuardImportUiState
-import com.music.bitchord.proxy.WireGuardImportRestartDialog
 import com.music.bitchord.ui.replay.ReplayScreen
 import com.music.bitchord.ui.replay.cards
 import com.music.bitchord.ui.replay.ReplayShareSheet
@@ -569,7 +567,7 @@ private fun BitChordApp(
     val context = LocalContext.current
     // Registered once at the app root so first-run onboarding can open the
     // Android document picker without ever navigating to a settings Activity.
-    val firstRunConfImport = rememberWireGuardImportUiState()
+    val firstRunConfImport = com.music.bitchord.proxy.rememberWireGuardImportUiState()
     val clipboard = LocalClipboardManager.current
     val hazeState = remember { HazeState() }
     // Recording the backdrop layer costs a draw pass, so it only runs when a
@@ -642,7 +640,7 @@ private fun BitChordApp(
     // takes part in the docking asks for [activeDock] / this, never for the
     // dock or the motion directly.
     val reducePlayerMotion by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
-    val openFullPlayerOnSongTap by AppSettings.openFullPlayerOnSongTap.collectAsStateWithLifecycle()
+    val openFullPlayerOnSongTap by com.music.bitchord.custom.CustomSettings.openFullPlayerOnSongTap.collectAsStateWithLifecycle()
     val activeDock = playerDock.takeIf { !reducePlayerMotion }
     playerSheetMotion.flingVelocity = with(LocalDensity.current) { PLAYER_PULL_FLING_VELOCITY.toPx() }
     // How the app takes the player down, whatever for: a back press, or a page
@@ -2591,7 +2589,7 @@ private fun BitChordApp(
     // picture, so they cannot disagree. Read while any of them is on screen —
     // which includes the Library tab, since the cards live at the top of it.
     // See [rememberReplayState].
-    val hideReplay by AppSettings.hideReplay.collectAsStateWithLifecycle()
+    val hideReplay by com.music.bitchord.custom.CustomSettings.hideReplay.collectAsStateWithLifecycle()
     val replayOpen = route == AppRoute.Replay || replayStory != null || showReplayShare ||
         (!hideReplay && selectedTab == TAB_LIBRARY && detail == null && route == null)
     val replayPageOpen = replayEntryId != null || replayStory != null || showReplayShare
@@ -3610,11 +3608,7 @@ private fun BitChordApp(
                                 title = stringResource(R.string.listen_now),
                                 signedIn = signedIn,
                                 onSignIn = { webSession = WebSessionMode.SIGN_IN },
-                                onConfigureProxy = {
-                                    context.startActivity(
-                                        Intent(context, com.music.bitchord.proxy.AppProxySettingsActivity::class.java),
-                                    )
-                                },
+                                onConfigureProxy = { com.music.bitchord.custom.CustomStartup.openProxySettings(context) },
                                 proxyLabel = stringResource(R.string.fourpril_home_proxy_button),
                                 onItemClick = { item, shelfTitle ->
                                     val song = shelfSong(item)
@@ -3933,18 +3927,16 @@ private fun BitChordApp(
                                 onImportSpotifyPlaylist = { showSpotifyImportDialog = true },
                                 onShowAll = { shelf -> navigator.push(AppRoute.LibraryShowAll(shelf)) },
                                 replay = {
-                                    if (!hideReplay) {
-                                        LibraryReplayEntry(
-                                            cards = replayCards,
-                                            loading = replay.loading,
-                                            holder = account?.name.orEmpty(),
-                                            memberSince = replay.memberSince,
-                                            onOpenReplay = { page ->
-                                                replayLandingPage = page
-                                                navigator.push(AppRoute.Replay)
-                                            },
-                                        )
-                                    }
+                                    if (!hideReplay) LibraryReplayEntry(
+                                        cards = replayCards,
+                                        loading = replay.loading,
+                                        holder = account?.name.orEmpty(),
+                                        memberSince = replay.memberSince,
+                                        onOpenReplay = { page ->
+                                            replayLandingPage = page
+                                            navigator.push(AppRoute.Replay)
+                                        },
+                                    )
                                 },
                                 onSignIn = { webSession = WebSessionMode.SIGN_IN },
                                 onRetry = viewModel::loadLibrary,
@@ -5747,22 +5739,7 @@ private fun BitChordApp(
                 initialName = remember {
                     ListenTogether.nickname().ifBlank { account?.name.orEmpty() }
                 },
-                proxyReady = remember {
-                    // These values are latched at Application.onCreate.
-                    // A .conf import alone doesn't make the old process safe
-                    // for login; only a newly started native tunnel does.
-                    val selected = com.music.bitchord.proxy.AppProxyStore.read(context)
-                    val active = com.music.bitchord.data.Http.configuredRoute
-                    when (selected.kind) {
-                        com.music.bitchord.data.AppProxyKind.WIREGUARD_LOCAL ->
-                            com.music.bitchord.proxy.WireGuardProfileStore.hasProfile(context) &&
-                                com.music.bitchord.proxy.AppWireGuard.isReady &&
-                                active.kind == com.music.bitchord.data.AppProxyKind.WIREGUARD_LOCAL
-                        com.music.bitchord.data.AppProxyKind.DIRECT ->
-                            active.kind == com.music.bitchord.data.AppProxyKind.DIRECT
-                        else -> active == selected
-                    }
-                },
+                proxyReady = remember { com.music.bitchord.custom.CustomStartup.proxyReady(context) },
                 onNameChosen = ListenTogether::setNickname,
                 onSignIn = { webSession = WebSessionMode.SIGN_IN },
                 onPickWireGuardConf = firstRunConfImport.openConf,
@@ -5774,7 +5751,7 @@ private fun BitChordApp(
 
         // Same forced, full-process restart flow as importing from Settings.
         // This dialog belongs to the main Activity, not the onboarding page.
-        WireGuardImportRestartDialog(firstRunConfImport)
+        com.music.bitchord.proxy.WireGuardImportRestartDialog(firstRunConfImport)
 
         // ---- Google sign-in (full screen WebView) ----
         webSession?.let { mode ->

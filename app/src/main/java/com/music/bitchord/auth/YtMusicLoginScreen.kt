@@ -8,7 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import com.music.bitchord.data.Http
+import com.music.bitchord.data.AppProxyStartup
 import com.music.bitchord.data.AppProxyKind
 import com.music.bitchord.proxy.AppWireGuard
 import androidx.compose.foundation.layout.fillMaxSize
@@ -152,7 +152,7 @@ fun YtMusicLoginScreen(
                         request: WebResourceRequest?,
                         error: WebResourceError?,
                     ) {
-                        if (Http.configuredRoute.kind == AppProxyKind.WIREGUARD_LOCAL &&
+                        if (AppProxyStartup.route.kind == AppProxyKind.WIREGUARD_LOCAL &&
                             (error?.errorCode == ERROR_PROXY_AUTHENTICATION ||
                              error?.errorCode == ERROR_CONNECT)
                         ) {
@@ -166,7 +166,7 @@ fun YtMusicLoginScreen(
                         request: WebResourceRequest?,
                         errorResponse: WebResourceResponse?,
                     ) {
-                        if (Http.configuredRoute.kind == AppProxyKind.WIREGUARD_LOCAL &&
+                        if (AppProxyStartup.route.kind == AppProxyKind.WIREGUARD_LOCAL &&
                             errorResponse?.statusCode == 407
                         ) {
                             loginProxyError = "WireGuard proxy rejected login browser authentication."

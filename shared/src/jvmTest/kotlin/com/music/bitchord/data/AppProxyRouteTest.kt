@@ -27,4 +27,14 @@ class AppProxyRouteTest {
         assertEquals("127.0.0.1", AppProxyRoute.FAIL_CLOSED.host)
         assertEquals(Proxy.Type.HTTP, AppProxyRoute.FAIL_CLOSED.javaProxy().type())
     }
+
+    /** Once a client exists on a route, a later change must fail rather than apply to some clients only. */
+    @Test fun routeIsFrozenOnceAClientIsBuilt() {
+        val client = AppProxyStartup.applyTo(okhttp3.OkHttpClient.Builder()).build()
+        assertEquals(null, client.proxy)
+        assertFailsWith<IllegalStateException> {
+            AppProxyStartup.configure(AppProxyRoute(AppProxyKind.HTTP, "proxy.example", 8080))
+        }
+        assertEquals(AppProxyRoute.DIRECT, AppProxyStartup.route)
+    }
 }

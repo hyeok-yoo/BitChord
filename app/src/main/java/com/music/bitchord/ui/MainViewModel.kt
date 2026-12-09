@@ -1997,7 +1997,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** This app's own Replay chart for the month — Top Picks' second opinion, and all it has signed out. */
     private suspend fun localTaste(): TopPicks.LocalTaste {
-        if (AppSettings.hideReplay.value) return TopPicks.LocalTaste()
+        if (com.music.bitchord.custom.CustomSettings.hideReplay.value) return TopPicks.LocalTaste()
         val month = runCatching { ListeningStats.summary(ReplayPeriod.THIS_MONTH) }.getOrNull()
             ?: return TopPicks.LocalTaste()
         return TopPicks.LocalTaste(

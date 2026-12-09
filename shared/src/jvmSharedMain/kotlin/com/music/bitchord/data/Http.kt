@@ -133,49 +133,8 @@ object Http {
         chain.proceed(request)
     }
 
-    /** Frozen at process startup: API, Media3 playback and downloads share the route. */
-    @Volatile private var startupRoute: AppProxyRoute = AppProxyRoute.DIRECT
-    @Volatile private var preparedBaseClient: OkHttpClient? = null
-    @Volatile private var preparedClient: OkHttpClient? = null
-    @Volatile private var startupProxyAuthorization: String? = null
-
-    val configuredRoute: AppProxyRoute
-        get() = startupRoute
-
-    @Synchronized
-    fun configureAtStartup(route: AppProxyRoute, proxyAuthorization: String? = null) {
-        check(preparedBaseClient == null && preparedClient == null) { "Proxy changes require restarting BitChord" }
-        val validated = route.validated()
-        require(validated.kind != AppProxyKind.WIREGUARD_LOCAL || !proxyAuthorization.isNullOrBlank()) {
-            "An authenticated local WireGuard proxy requires a startup credential"
-        }
-        startupRoute = validated
-        startupProxyAuthorization = proxyAuthorization
-    }
-
-    private fun baseClient(): OkHttpClient = preparedBaseClient ?: synchronized(this) {
-        preparedBaseClient ?: newBaseClient().also { preparedBaseClient = it }
-    }
-
-    private fun newBaseClient(): OkHttpClient = OkHttpClient.Builder()
-        .apply {
-            if (startupRoute.kind != AppProxyKind.DIRECT) proxy(startupRoute.javaProxy())
-            // WireGuard's loopback listener requires per-process Basic auth.
-            // OkHttp answers *proxy* 407 challenges, never sends the credential
-            // as an Authorization header to Google/YouTube origins.
-            if (startupRoute.kind == AppProxyKind.WIREGUARD_LOCAL) {
-                proxyAuthenticator(okhttp3.Authenticator { _, response ->
-                    val secret = startupProxyAuthorization ?: return@Authenticator null
-                    if (response.request.header("Proxy-Authorization") == secret) {
-                        null
-                    } else {
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", secret)
-                            .build()
-                    }
-                })
-            }
-        }
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .let(AppProxyStartup::applyTo) // fork: app-local proxy route, see AppProxyRoute.kt
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -191,19 +150,14 @@ object Http {
      * happens to match the configured WebDAV server must not receive its Basic
      * credential just because another subsystem is making the request.
      */
-    val transportClient: OkHttpClient
-        get() = baseClient()
+    val transportClient: OkHttpClient = baseClient
 
     /**
      * The shared client plus the WebDAV credential for requests aimed at the
      * configured server. WebDAV listings, its media fetches and WebDAV cover
      * loads use this client; addon and module endpoints use [transportClient].
      */
-    val client: OkHttpClient
-        get() = preparedClient ?: synchronized(this) {
-            preparedClient ?: baseClient().newBuilder()
-                .addInterceptor(webDavInterceptor)
-                .build()
-                .also { preparedClient = it }
-        }
+    val client: OkHttpClient = baseClient.newBuilder()
+        .addInterceptor(webDavInterceptor)
+        .build()
 }

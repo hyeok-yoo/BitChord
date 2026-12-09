@@ -67,15 +67,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
     @kotlin.OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
-        // The one-shot :proxy_relaunch process must not initialize native
-        // WireGuard or run any player, WorkManager, source or account setup.
-        // Its only job is to terminate the old main process and launch a new
-        // one with the newly imported profile and persisted proxy mode.
-        if (com.music.bitchord.proxy.AppProxyRelaunchActivity.isRelaunchProcess(this)) return
-        // Configure before InnerTube, media playback, downloads and artwork create clients.
-        val selectedRoute = com.music.bitchord.proxy.AppProxyStore.read(this)
-        val tunnel = com.music.bitchord.proxy.AppWireGuard.startAtProcessLaunch(this, selectedRoute)
-        com.music.bitchord.data.Http.configureAtStartup(tunnel.route, tunnel.proxyAuthorization)
+        if (!com.music.bitchord.custom.CustomStartup.onProcessStart(this)) return // fork: proxy route and settings, before anything else
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
@@ -202,10 +194,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // The device's own listening record. Opened here rather than in
         // PlaybackService because the Replay page reads it from the UI side and
         // both live in this process — one owner, one directory.
-        val initialListenerKey = restoredSession?.let { s ->
-            s.activeProfileId?.let { p -> "${s.accountId}:$p" }
-        }
-        ListeningStats.init(this, initialListenerKey)
+        ListeningStats.init(this, restoredSession?.let { s -> s.activeProfileId?.let { p -> "${s.accountId}:$p" } }) // fork: per-account scope
         // After AppSettings, whose switch decides whether half of it runs.
         ArtistFacts.init(this)
         // One cache directory can only be opened once per process, and
@@ -272,8 +261,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
      * identifying agent. Anything else falls through to Coil's own fetchers.
      */
     private val coilHttpClient: OkHttpClient by lazy {
-        // Coil has an independent OkHttp transport; use the same proxy route.
-        com.music.bitchord.data.Http.client.newBuilder()
+        OkHttpClient.Builder()
+            .let(com.music.bitchord.data.AppProxyStartup::applyTo) // fork: artwork follows the app-local proxy route
             .addInterceptor { chain ->
                 chain.proceed(
                     chain.request().newBuilder()

@@ -6,7 +6,7 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import com.music.bitchord.data.AppProxyKind
-import com.music.bitchord.data.Http
+import com.music.bitchord.data.AppProxyStartup
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -14,7 +14,7 @@ import kotlin.coroutines.resume
 /** Android WebView does not inherit OkHttp proxy settings. */
 object AppProxyWebView {
     suspend fun prepare(context: Context): Boolean {
-        val route = Http.configuredRoute // process-frozen route, not unsaved editor state
+        val route = AppProxyStartup.route // process-frozen route, not unsaved editor state
         val saved = AppProxyStore.read(context)
         // Importing a .conf or switching modes during onboarding updates
         // preferences but DOES NOT reconfigure OkHttp/native/WebView until

@@ -213,21 +213,6 @@ android {
             applicationIdSuffix = ".benchmark"
             matchingFallbacks += listOf("release")
         }
-        /*
-         * 4pril direct-install R8-optimised test APK.
-         *
-         * Unlike benchmark, this keeps the dev application's original
-         * package id (com.dev.bitchord) so an existing installation can be
-         * upgraded IF the signing certificate matches. It inherits the
-         * untouched upstream release R8/shrink config and uses the normal
-         * Android debug signing key for test distribution.
-         * No tweaks to original blur, glass, transitions or playback.
-         */
-        create("optimized") {
-            initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
-            matchingFallbacks += listOf("release")
-        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -327,7 +312,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
@@ -590,4 +574,32 @@ if (providers.gradleProperty("bitchord.bundleWear").orNull != "false" && findPro
         }
         variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundleWearApk::outputDir)
     }
+}
+
+/*
+ * Fork additions. Everything this fork adds to the build is in this one block
+ * at the end of the file, so the blocks above stay exactly as upstream wrote
+ * them and a new upstream release merges without touching it.
+ */
+android {
+    defaultConfig {
+        // Keep rules for the embedded WireGuard JNI class; see the file.
+        proguardFile("proguard-custom.pro")
+    }
+    buildTypes {
+        /*
+         * A direct-install R8 build for testing: the release shrinker config,
+         * signed with the debug key, so it needs no keystore. Not what CI ships.
+         */
+        create("optimized") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
+    }
+}
+
+dependencies {
+    // The sign-in WebView's proxy override (AppProxyWebView).
+    implementation("androidx.webkit:webkit:1.18.0")
 }

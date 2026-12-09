@@ -1,9 +1,11 @@
 package com.music.bitchord.data
 
+import okhttp3.Authenticator
+import okhttp3.OkHttpClient
 import java.net.InetSocketAddress
 import java.net.Proxy
 
-/** Per-process route. Native WireGuard is not yet integrated in this branch. */
+/** Per-process route. */
 enum class AppProxyKind { DIRECT, HTTP, SOCKS5, WIREGUARD_LOCAL }
 
 data class AppProxyRoute(
@@ -38,5 +40,63 @@ data class AppProxyRoute(
         val DIRECT = AppProxyRoute()
         /** Invalid saved proxy settings must never silently fall back to the Internet. */
         val FAIL_CLOSED = AppProxyRoute(AppProxyKind.HTTP, "127.0.0.1", 9)
+    }
+}
+
+/**
+ * The route this process sends its traffic through, chosen once at launch.
+ *
+ * It lives here rather than inside [Http] so that the upstream file needs a
+ * single added line: [Http] builds its clients as plain `val`s, which means the
+ * route has to be known before anything touches that object. The application
+ * calls [configure] first thing in `onCreate`, and every client that should
+ * follow the route passes its builder through [applyTo].
+ *
+ * There is no way to change the route afterwards. A client already built keeps
+ * its connections, so a later change would leave part of the app on the old
+ * route without saying so; changing proxy means restarting the process.
+ */
+object AppProxyStartup {
+    @Volatile private var configured: AppProxyRoute = AppProxyRoute.DIRECT
+    @Volatile private var proxyAuthorization: String? = null
+    @Volatile private var applied = false
+
+    /** The route in force. [AppProxyRoute.DIRECT] until [configure] says otherwise. */
+    val route: AppProxyRoute
+        get() = configured
+
+    @Synchronized
+    fun configure(route: AppProxyRoute, proxyAuthorization: String? = null) {
+        check(!applied) { "Proxy changes require restarting BitChord" }
+        val validated = route.validated()
+        require(validated.kind != AppProxyKind.WIREGUARD_LOCAL || !proxyAuthorization.isNullOrBlank()) {
+            "An authenticated local WireGuard proxy requires a startup credential"
+        }
+        configured = validated
+        this.proxyAuthorization = proxyAuthorization
+    }
+
+    /** Puts [builder] on the configured route. From here on the route is frozen. */
+    @Synchronized
+    fun applyTo(builder: OkHttpClient.Builder): OkHttpClient.Builder {
+        applied = true
+        val route = configured
+        if (route.kind != AppProxyKind.DIRECT) builder.proxy(route.javaProxy())
+        // WireGuard's loopback listener requires per-process Basic auth.
+        // OkHttp answers *proxy* 407 challenges, never sends the credential
+        // as an Authorization header to Google/YouTube origins.
+        if (route.kind == AppProxyKind.WIREGUARD_LOCAL) {
+            builder.proxyAuthenticator(Authenticator { _, response ->
+                val secret = proxyAuthorization ?: return@Authenticator null
+                if (response.request.header("Proxy-Authorization") == secret) {
+                    null
+                } else {
+                    response.request.newBuilder()
+                        .header("Proxy-Authorization", secret)
+                        .build()
+                }
+            })
+        }
+        return builder
     }
 }

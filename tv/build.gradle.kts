@@ -325,8 +325,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
-    // TV compiles the phone app's Java sources as well (AppProxyWebView).
-    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
@@ -531,4 +529,19 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
     exclude { el ->
         el.file.startsWith(phoneJava) && el.relativePath.pathString in replacedByTv
     }
+}
+
+/*
+ * Fork additions, kept at the end of the file like the block in
+ * app/build.gradle.kts. TV compiles the phone app's sources, so it needs what
+ * they need.
+ */
+android {
+    defaultConfig {
+        proguardFile("../app/proguard-custom.pro")
+    }
+}
+
+dependencies {
+    implementation("androidx.webkit:webkit:1.18.0")
 }
