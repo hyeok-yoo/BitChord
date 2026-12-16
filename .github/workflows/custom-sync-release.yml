@@ -88,6 +88,10 @@ jobs:
       - name: Merge upstream into the working tree
         run: bash custom/ci/merge-upstream.sh "$UPSTREAM_SHA" "$UPSTREAM_REF"
 
+      # A clean merge can still leave a hook in the wrong place; see the script.
+      - name: Check the fork's hooks survived the merge
+        run: bash custom/ci/check-patches.sh
+
       # Read from the merged tree, so a JDK bump upstream is followed here too.
       - name: Read toolchain versions
         id: tools

@@ -38,9 +38,25 @@ case "$STAGE" in
       printf 'The push starts a new build. `custom/README.md` lists what each patched file carries.\n'
     } > "$BODY"
     ;;
+  patches)
+    RETRY=no
+    WHAT="a patch hook is missing or misplaced after merging upstream $UPSTREAM_REF"
+    {
+      printf 'Merging `%s@%s` (`%s`) into `custom` (`%s`) had no conflicts, but a line this fork adds to an upstream file is missing, duplicated or in the wrong place. Building it would ship an app with a patch silently switched off, so the build stopped.\n\n' \
+        "$UPSTREAM_REPO" "$UPSTREAM_REF" "$UP8" "${CUSTOM_SHA:0:8}"
+      printf '### Found\n%s\n' "$FENCE"
+      cat "$STATE_DIR/patches.txt" 2>/dev/null
+      printf '%s\n\n### Fix\n%sbash\n' "$FENCE" "$FENCE"
+      printf 'git checkout custom && git pull\n'
+      printf 'git fetch https://github.com/%s.git %s\n' "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+      printf 'git merge %s   # then put the hook back where custom/README.md says, and commit\n' "$UPSTREAM_SHA"
+      printf 'bash custom/ci/check-patches.sh\n'
+      printf 'git push origin custom\n%s\n' "$FENCE"
+    } > "$BODY"
+    ;;
   gradle)
     WHAT="build failed against upstream $UPSTREAM_REF"
-    ERRORS="$(grep -E -m 40 "$SOURCE_ERROR|^> Task .* FAILED|What went wrong" -A 2 "$STATE_DIR/gradle.log" 2>/dev/null | cut -c1-400)"
+    ERRORS="$(grep -E -m 40 "$SOURCE_ERROR|^> Task .* FAILED|What went wrong|Method too large" -A 2 "$STATE_DIR/gradle.log" 2>/dev/null | cut -c1-400)"
     if source_failure "$STATE_DIR/gradle.log"; then
       RETRY=no
     fi

@@ -1,5 +1,6 @@
 package com.music.bitchord.data
 
+import com.music.bitchord.data.proxy.ProxyRouter
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -134,13 +135,19 @@ object Http {
     }
 
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
-        .let(AppProxyStartup::applyTo) // fork: app-local proxy route, see AppProxyRoute.kt
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        // The selector is asked once per connection, so a proxy change takes
+        // effect for new connections without rebuilding every client that was
+        // derived from this one.
+        .proxySelector(ProxyRouter.selector)
+        .proxyAuthenticator(ProxyRouter.proxyAuthenticator)
+        .addInterceptor(ProxyRouter.failClosedInterceptor)
         .apply { if (USAGE_LOGGING_ENABLED) addNetworkInterceptor(usageInterceptor) }
+        .let(AppProxyStartup::applyTo) // fork: app-local proxy route, applied last; see AppProxyRoute.kt
         .build()
 
     /**
@@ -160,4 +167,14 @@ object Http {
     val client: OkHttpClient = baseClient.newBuilder()
         .addInterceptor(webDavInterceptor)
         .build()
+
+    /**
+     * Drops pooled connections after a proxy change.
+     *
+     * A kept-alive socket was opened through the old route; reusing it would
+     * quietly send the next request around the proxy the user just selected.
+     */
+    fun evictConnections() {
+        client.connectionPool.evictAll()
+    }
 }

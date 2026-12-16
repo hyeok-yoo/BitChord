@@ -7,7 +7,7 @@ This branch (`custom`) is [kushagrasinghx/BitChord](https://github.com/kushagras
 `.github/workflows/custom-sync-release.yml` runs twice a day, on every push to `custom`, and on demand. It has two jobs, and the logic of both is in [`ci/`](ci), not in the YAML.
 
 1. **plan** (`ci/plan.sh`) finds the latest upstream *release* tag and asks whether this fork already has a release built from that upstream commit and this `custom` commit. If it does, the run ends there.
-2. **build** merges that upstream commit into `custom` in the runner's working tree (`ci/merge-upstream.sh`), adds the WireGuard native libraries (`ci/wireguard-native.sh`), builds and signs (`ci/build.sh`), checks the APKs (`ci/package.sh`) and publishes them (`ci/publish.sh`). If any step fails, `ci/report.sh` opens an issue.
+2. **build** merges that upstream commit into `custom` in the runner's working tree (`ci/merge-upstream.sh`), checks that the fork's hooks are still in place (`ci/check-patches.sh`), adds the WireGuard native libraries (`ci/wireguard-native.sh`), builds and signs (`ci/build.sh`), checks the APKs (`ci/package.sh`) and publishes them (`ci/publish.sh`). If any step fails, `ci/report.sh` opens an issue.
 
 Three decisions in there are deliberate, each because the earlier setup failed without it:
 
@@ -48,8 +48,8 @@ A patch conflicts when it sits next to a line upstream changes. So the fork's co
 
 | Upstream file | What the fork adds to it |
 | --- | --- |
-| `shared/…/data/Http.kt` | One line: `.let(AppProxyStartup::applyTo)` |
-| `BitChordApplication.kt` | `CustomStartup.onProcessStart`, the scoped `ListeningStats.init`, `applyTo` on Coil's client |
+| `shared/…/data/Http.kt` | One line: `.let(AppProxyStartup::applyTo)`, which must stay the last call before `.build()` (see below) |
+| `BitChordApplication.kt` | `CustomStartup.onProcessStart`, the scoped `ListeningStats.init` |
 | `ui/screens/SettingsSheet.kt` | Three lines, one per `CustomSettingsRows` list |
 | `app/build.gradle.kts`, `tv/build.gradle.kts` | One block at the end of each file |
 | `AndroidManifest.xml` | The two proxy activities |
@@ -62,6 +62,25 @@ A patch conflicts when it sits next to a line upstream changes. So the fork's co
 `AppSettings.kt` is not in that table on purpose: the fork's settings are in `CustomSettings`, stored in the same preference file under the same keys.
 
 When adding to a patch, put the code in a fork-owned file and add the smallest possible call to it in upstream's file. In particular, avoid adding imports to upstream files (write the package out at the call site) and avoid re-indenting upstream lines.
+
+### Upstream's own proxy feature
+
+Since v1.11 upstream has a proxy setting of its own (`ProxyRouter`, under Settings > Network), installed on the same shared client as a `ProxySelector` and a proxy authenticator. The two coexist like this:
+
+- With the fork's route off (direct), upstream's proxy setting works as upstream wrote it.
+- With a fork route on (WireGuard, HTTP, SOCKS5), the fork's route carries everything and upstream's proxy setting has no effect: OkHttp ignores a `ProxySelector` once an explicit proxy is set.
+- OkHttp keeps the *last* proxy authenticator set on a builder, so the fork's hook in `Http.kt` has to come after upstream's proxy lines. Git merged v1.11 with the hook above them and no conflict; that build would have answered every request through the tunnel with 407. `ci/check-patches.sh` now fails the build when the hook is missing, duplicated or not last, or when some new code builds an `OkHttpClient` of its own, and `AppProxyRouteTest` covers the ordering itself.
+
+When adding a hook to an upstream file, add it to `ci/check-patches.sh` too.
+
+### The 64 KB limit in `MainActivity.kt`
+
+`BitChordApp` in `MainActivity.kt` is about 5,900 lines that compile to one JVM method, and a JVM method cannot exceed 65,535 bytes of code. Upstream v1.11 alone is at 65,471. Past the limit the build fails with `Method too large: …BitChordApp`, which is how v1.11 first failed here. Two things keep the fork under it:
+
+- The fork writes nothing but calls in that body. State and effects live in `custom/CustomPlayerUi.kt` (`TapPreview`, `hideReplay()`, `editablePlaylistFor()`), or inside lambdas that are already methods of their own (the onboarding block).
+- One `Isolated { … }` pair wraps upstream's WebDAV and SMB editor blocks, which moves them into a method of their own. That is two added lines and no changed ones, and it is what puts the merged tree about 2 KB under the limit (63,411).
+
+Every CI build prints the current size in its summary and warns above 64,800. If the error comes back, wrap another self-contained `if (show…) { … }` block near the end of `BitChordApp` the same way; a block qualifies if it declares nothing that later code uses and does not use `Modifier.align` from the enclosing `Box`.
 
 ## WireGuard native library
 

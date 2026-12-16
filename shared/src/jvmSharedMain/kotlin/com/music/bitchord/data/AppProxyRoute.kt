@@ -76,11 +76,26 @@ object AppProxyStartup {
         this.proxyAuthorization = proxyAuthorization
     }
 
-    /** Puts [builder] on the configured route. From here on the route is frozen. */
+    /**
+     * Puts [builder] on the configured route. From here on the route is frozen.
+     *
+     * Call it last, after everything else that sets a proxy or a proxy
+     * authenticator on the builder: OkHttp keeps the last authenticator set,
+     * and upstream's own proxy feature (ProxyRouter) sets one too. An explicit
+     * proxy outranks upstream's ProxySelector wherever it is set.
+     */
     @Synchronized
     fun applyTo(builder: OkHttpClient.Builder): OkHttpClient.Builder {
         applied = true
-        val route = configured
+        return install(builder, configured, proxyAuthorization)
+    }
+
+    /** [applyTo] without the process-wide state, so the routing can be tested. */
+    internal fun install(
+        builder: OkHttpClient.Builder,
+        route: AppProxyRoute,
+        proxyAuthorization: String?,
+    ): OkHttpClient.Builder {
         if (route.kind != AppProxyKind.DIRECT) builder.proxy(route.javaProxy())
         // WireGuard's loopback listener requires per-process Basic auth.
         // OkHttp answers *proxy* 407 challenges, never sends the credential
